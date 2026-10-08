@@ -35,6 +35,8 @@ enum WallpaperError: Error {
 }
 
 enum WallpaperStore {
+    static let maximumCachedPhotos = 30
+    static let maximumCacheBytes = 300 * 1024 * 1024
     static let directory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/DailyWallpaper", isDirectory: true)
 
@@ -120,6 +122,42 @@ enum WallpaperStore {
                                darkName: darkName, refreshedAt: now)
     }
 
+    static func cleanCache(in directory: URL, protecting names: Set<String>,
+                           maximumPhotos: Int = maximumCachedPhotos,
+                           maximumBytes: Int = maximumCacheBytes) throws {
+        let manager = FileManager.default
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey,
+                                         .fileSizeKey, .contentModificationDateKey]
+        let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))
+        var photos: [String: [(url: URL, size: Int, modified: Date)]] = [:]
+        for file in files {
+            let name = file.lastPathComponent
+            guard let suffix = ["-original.jpg", "-original.png", "-dark.jpg"].first(where: { name.hasSuffix($0) }),
+                  let identifier = UUID(uuidString: String(name.dropLast(suffix.count))) else { continue }
+            let values = try file.resourceValues(forKeys: keys)
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+            photos[identifier.uuidString, default: []].append(
+                (file, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast))
+        }
+        var count = photos.count
+        var bytes = photos.values.flatMap { $0 }.reduce(0) { $0 + $1.size }
+        let oldestFirst = photos.sorted {
+            let left = $0.value.map(\.modified).max() ?? .distantPast
+            let right = $1.value.map(\.modified).max() ?? .distantPast
+            return left == right ? $0.key < $1.key : left < right
+        }
+        for (_, files) in oldestFirst {
+            guard count > maximumPhotos || bytes > maximumBytes else { break }
+            // 原图和深色版一起淘汰；正在使用的任一版本都会保护整组照片。
+            guard !files.contains(where: { names.contains($0.url.lastPathComponent) }) else { continue }
+            for file in files {
+                try manager.removeItem(at: file.url)
+                bytes -= file.size
+            }
+            count -= 1
+        }
+    }
+
     static func refreshIsDue(lastRefresh: Date?, now: Date, calendar: Calendar = .current) -> Bool {
         guard let lastRefresh else { return true }
         guard let scheduled = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: now) else { return false }
@@ -171,6 +209,7 @@ final class WallpaperApplication: NSObject, NSApplicationDelegate {
             current = cached
             applyCurrent()
         }
+        cleanCache()
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.applyCurrent() }
         }
@@ -255,6 +294,7 @@ final class WallpaperApplication: NSObject, NSApplicationDelegate {
                 needsRetry = false
                 retryAfter = .distantPast
                 applyCurrent()
+                cleanCache()
                 log("\(cached.originalName == previous?.originalName ? "壁纸已是最新" : "壁纸更新成功")：\(cached.wallpaper.date) \(cached.wallpaper.desc)")
             } catch WallpaperError.wallpaperNotUpdated {
                 needsRetry = true
@@ -267,6 +307,24 @@ final class WallpaperApplication: NSObject, NSApplicationDelegate {
                 detailItem.title = "更新失败，10 分钟后重试"
                 log("壁纸更新失败：\(error)")
             }
+        }
+    }
+
+    private func cleanCache() {
+        var protectedNames: Set<String> = []
+        if let current {
+            protectedNames.formUnion([current.originalName, current.darkName])
+        }
+        for screen in NSScreen.screens {
+            if let url = NSWorkspace.shared.desktopImageURL(for: screen),
+               url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL {
+                protectedNames.insert(url.lastPathComponent)
+            }
+        }
+        do {
+            try WallpaperStore.cleanCache(in: directory, protecting: protectedNames)
+        } catch {
+            log("清理壁纸缓存失败：\(error)")
         }
     }
 

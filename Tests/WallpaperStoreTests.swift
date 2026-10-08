@@ -133,6 +133,67 @@ struct WallpaperStoreTests {
         let repaired = try await fetch(remote("2026-09-21"))
         precondition(requests.count == 2 && repaired.originalName != cached.originalName)
         precondition(FileManager.default.fileExists(atPath: repaired.imageURL(in: directory, dark: true).path))
-        print("PASS: scheduling, rendering, cache, invalid image, date validation, photo comparison, cache repair")
+        try testCacheCleanup()
+        print("PASS: scheduling, rendering, cache, invalid image, date validation, photo comparison, cache repair, cache cleanup")
+    }
+
+    static func testCacheCleanup() throws {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: directory) }
+        func photo(_ age: Int, size: Int = 8, paired: Bool = true) throws -> [String] {
+            let identifier = UUID().uuidString
+            let names = ["\(identifier)-original.png"] + (paired ? ["\(identifier)-dark.jpg"] : [])
+            for name in names {
+                let url = directory.appendingPathComponent(name)
+                try Data(repeating: 1, count: size).write(to: url)
+                try manager.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(age))],
+                                          ofItemAtPath: url.path)
+            }
+            return names
+        }
+        func exists(_ names: [String]) -> Bool {
+            names.allSatisfy { manager.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        }
+        func missing(_ names: [String]) -> Bool {
+            names.allSatisfy { !manager.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        }
+        let manifest = directory.appendingPathComponent("current.json")
+        let manifestData = Data("manifest".utf8)
+        try manifestData.write(to: manifest)
+        let unrelated = directory.appendingPathComponent("personal-original.jpg")
+        try manifestData.write(to: unrelated)
+        let lock = directory.appendingPathComponent("application.lock")
+        try manifestData.write(to: lock)
+        let subdirectory = directory.appendingPathComponent("\(UUID().uuidString)-original.jpg")
+        try manager.createDirectory(at: subdirectory, withIntermediateDirectories: true)
+        let symbolicLink = directory.appendingPathComponent("\(UUID().uuidString)-dark.jpg")
+        try manager.createSymbolicLink(at: symbolicLink, withDestinationURL: unrelated)
+
+        let protected = try photo(0)
+        let oldest = try photo(1)
+        var recent: [[String]] = []
+        for age in 2...30 { recent.append(try photo(age)) }
+        try WallpaperStore.cleanCache(in: directory, protecting: [protected[1]])
+        precondition(exists(protected) && missing(oldest) && recent.allSatisfy(exists))
+
+        try WallpaperStore.cleanCache(in: directory, protecting: Set(protected), maximumBytes: 32)
+        precondition(exists(protected) && exists(recent.last!))
+        precondition(recent.dropLast().allSatisfy(missing))
+        let orphan = try photo(2, paired: false)
+        try WallpaperStore.cleanCache(in: directory, protecting: Set(protected), maximumPhotos: 2)
+        precondition(missing(orphan) && exists(recent.last!))
+
+        try WallpaperStore.cleanCache(in: directory, protecting: [protected[0]], maximumPhotos: 0,
+                                     maximumBytes: 0)
+        precondition(exists(protected) && missing(recent.last!))
+        let savedManifest = try Data(contentsOf: manifest)
+        precondition(savedManifest == manifestData)
+        precondition(exists([unrelated.lastPathComponent, lock.lastPathComponent,
+                             subdirectory.lastPathComponent, symbolicLink.lastPathComponent]))
+        try WallpaperStore.cleanCache(in: directory, protecting: [], maximumPhotos: 0, maximumBytes: 0)
+        precondition(missing(protected))
+        try WallpaperStore.cleanCache(in: directory, protecting: [])
     }
 }
