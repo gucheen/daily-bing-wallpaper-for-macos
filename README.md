@@ -72,4 +72,4 @@ make test
 
 ## 数据来源
 
-每日壁纸信息：[Bing Wallpaper API](https://bing.wdbyte.com/today)。图片版权归原作者及相关权利方所有，本工具仅供个人桌面壁纸使用。
+每日壁纸信息直接获取自必应官方每日壁纸接口（`www.bing.com/HPImageArchive.aspx`，`en-US` 国际版 4K UHD）。图片版权归原作者及相关权利方所有，本工具仅供个人桌面壁纸使用。

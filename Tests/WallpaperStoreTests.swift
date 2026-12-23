@@ -27,11 +27,13 @@ struct WallpaperStoreTests {
         let source = CIImage(color: CIColor(red: 0.9, green: 0.8, blue: 0.7))
             .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 32))
         let data = context.pngRepresentation(of: source, format: .RGBA8, colorSpace: colorSpace)!
-        let wallpaper = Wallpaper(fileName: "../../outside.png", url: URL(string: "https://example.com/test.png")!,
-                                  date: "2026-09-21", region: "cn", desc: "Test")
+        let wallpaper = Wallpaper(fileName: "OHR.Test_EN-US1234567890_UHD.png",
+                                  url: URL(string: "https://www.bing.com/th?id=OHR.Test_EN-US1234567890_UHD.png")!,
+                                  date: "2026-09-21", region: "us", desc: "Test")
         let cached = try WallpaperStore.prepare(wallpaper, data: data, in: directory, now: date(21, 9))
         let savedOriginal = try Data(contentsOf: cached.imageURL(in: directory, dark: false))
         precondition(savedOriginal == data)
+        precondition(cached.originalName.hasSuffix("-original.png"))
         let dark = CIImage(contentsOf: cached.imageURL(in: directory, dark: true))!
         precondition(dark.extent.size == source.extent.size)
         func pixel(_ image: CIImage) -> [UInt8] {
@@ -50,44 +52,75 @@ struct WallpaperStoreTests {
             _ = try WallpaperStore.prepare(wallpaper, data: Data("invalid".utf8), in: directory, now: Date())
             fatalError("Invalid image was accepted")
         } catch WallpaperError.invalidImage { }
-        func remote(_ day: String, name: String = "../../outside.png",
-                    url: String = "https://example.com/test.png") -> Wallpaper {
-            Wallpaper(fileName: name, url: URL(string: url)!, date: day, region: "cn", desc: "Updated")
+
+        // Test Bing official archive JSON parsing (url truncation, urlbase fallback, title fallback, invalid cases)
+        let parsedURL = try WallpaperStore.parseBingArchive(Data("""
+            {"images":[{"enddate":"20260921","url":"/th?id=OHR.Sample_UHD.jpg&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160&rs=1&c=4","copyright":"Sample Desc (© Author)"}]}
+            """.utf8))
+        precondition(parsedURL.url.absoluteString == "https://www.bing.com/th?id=OHR.Sample_UHD.jpg")
+        precondition(parsedURL.fileName == "OHR.Sample_UHD.jpg")
+        precondition(parsedURL.date == "2026-09-21" && parsedURL.region == "us" && parsedURL.desc == "Sample Desc (© Author)")
+
+        let parsedFallback = try WallpaperStore.parseBingArchive(Data("""
+            {"images":[{"enddate":"20260922","urlbase":"/th?id=OHR.BaseOnly","title":"Fallback Title"}]}
+            """.utf8))
+        precondition(parsedFallback.url.absoluteString == "https://www.bing.com/th?id=OHR.BaseOnly_UHD.jpg")
+        precondition(parsedFallback.fileName == "OHR.BaseOnly_UHD.jpg" && parsedFallback.desc == "Fallback Title")
+
+        for invalidPayload in [
+            #"{"images":[]}"#,
+            #"{"images":[{"enddate":"20260921"}]}"#,
+            #"{"images":[{"enddate":"20260921","url":"http://www.bing.com/th?id=insecure.jpg"}]}"#
+        ] {
+            do {
+                _ = try WallpaperStore.parseBingArchive(Data(invalidPayload.utf8))
+                fatalError("Invalid Bing metadata was accepted")
+            } catch WallpaperError.invalidMetadata { }
+        }
+
+        func bingPayload(_ enddate: String, url: String = "/th?id=OHR.Test_EN-US1234567890_UHD.png&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160",
+                         copyright: String = "Updated") -> Data {
+            let payload: [String: Any] = [
+                "images": [[
+                    "enddate": enddate,
+                    "url": url,
+                    "copyright": copyright
+                ]]
+            ]
+            return try! JSONSerialization.data(withJSONObject: payload)
         }
         var requests: [URL] = []
         let evening = date(21, 18)
-        func fetch(_ wallpaper: Wallpaper, current: CachedWallpaper? = cached,
+        func fetch(_ payload: Data, current: CachedWallpaper? = cached,
                    now: Date = evening, imageData: Data = data) async throws -> CachedWallpaper {
             requests = []
             return try await WallpaperStore.fetch(in: directory, current: current, now: now,
                                                  calendar: calendar) { url in
                 requests.append(url)
-                if url.host == "bing.wdbyte.com" {
-                    let query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
-                    precondition(query.first?.value == (now == date(22, 9) ? "2026-09-22" : "2026-09-21"))
-                    return try JSONEncoder().encode(wallpaper)
+                if url == WallpaperStore.bingArchiveURL {
+                    return payload
                 }
                 return imageData
             }
         }
-        for staleDate in ["2026-09-20", "invalid", "2026-09-31", "2026-9-22"] {
+        for staleDate in ["20260920", "invalid", "20260931", "2026922"] {
             do {
-                _ = try await fetch(remote(staleDate))
+                _ = try await fetch(bingPayload(staleDate))
                 fatalError("Stale or invalid date was accepted")
             } catch WallpaperError.wallpaperNotUpdated { }
             precondition(requests.count == 1)
         }
-        let unchanged = try await fetch(remote("2026-09-21"))
+        let unchanged = try await fetch(bingPayload("20260921"))
         precondition(requests.count == 1)
         precondition(unchanged.originalName == cached.originalName && unchanged.darkName == cached.darkName)
         precondition(unchanged.refreshedAt == date(21, 18) && unchanged.wallpaper.desc == "Updated")
         do {
-            _ = try await fetch(remote("2026-09-22"), now: date(22, 9))
+            _ = try await fetch(bingPayload("20260922"), now: date(22, 9))
             fatalError("Changed date with old photo was accepted")
         } catch WallpaperError.wallpaperNotUpdated { }
         precondition(requests.count == 1)
         do {
-            _ = try await fetch(remote("2026-09-22", name: "new.png", url: "https://example.com/new.png"),
+            _ = try await fetch(bingPayload("20260922", url: "/th?id=OHR.New_UHD.png&rf=LaDigue_UHD.jpg"),
                                 now: date(22, 9))
             fatalError("Changed URL with identical old image was accepted")
         } catch WallpaperError.wallpaperNotUpdated { }
@@ -96,45 +129,48 @@ struct WallpaperStoreTests {
         let newSource = CIImage(color: CIColor(red: 0.2, green: 0.5, blue: 0.8))
             .cropped(to: source.extent)
         let newData = context.pngRepresentation(of: newSource, format: .RGBA8, colorSpace: colorSpace)!
-        let early = try await fetch(remote("2026-09-23", name: "early.png", url: "https://example.com/early.png"),
+        let early = try await fetch(bingPayload("20260923", url: "/th?id=OHR.Early_UHD.png&rf=LaDigue_UHD.jpg"),
                                     imageData: newData)
         precondition(requests.count == 2 && early.originalName != cached.originalName)
         precondition(early.wallpaper.date == "2026-09-23" && early.refreshedAt == evening)
         for now in [evening, date(22, 9)] {
-            let reused = try await fetch(early.wallpaper, current: early, now: now, imageData: newData)
+            let reused = try await fetch(bingPayload("20260923", url: "/th?id=OHR.Early_UHD.png&rf=LaDigue_UHD.jpg"),
+                                         current: early, now: now, imageData: newData)
             precondition(requests.count == 1 && reused.originalName == early.originalName)
             precondition(reused.refreshedAt == now)
         }
-        let earlyMoved = try await fetch(remote("2026-09-23", name: "moved.png", url: "https://example.com/moved.png"),
+        let earlyMoved = try await fetch(bingPayload("20260923", url: "/th?id=OHR.Moved_UHD.png&rf=LaDigue_UHD.jpg"),
                                          current: early, imageData: newData)
         precondition(requests.count == 2 && earlyMoved.originalName == early.originalName)
-        for olderDate in ["2026-09-21", "2026-09-22"] {
+        for olderDate in ["20260921", "20260922"] {
             do {
-                _ = try await fetch(remote(olderDate), current: early)
+                _ = try await fetch(bingPayload(olderDate), current: early)
                 fatalError("Earlier wallpaper replaced a future wallpaper")
             } catch WallpaperError.wallpaperNotUpdated { }
             precondition(requests.count == 1)
         }
-        let earlyFirst = try await fetch(early.wallpaper, current: nil, imageData: newData)
+        let earlyFirst = try await fetch(bingPayload("20260923", url: "/th?id=OHR.Early_UHD.png&rf=LaDigue_UHD.jpg"),
+                                         current: nil, imageData: newData)
         precondition(requests.count == 2 && earlyFirst.wallpaper.date == "2026-09-23")
         try FileManager.default.removeItem(at: early.imageURL(in: directory, dark: true))
-        let earlyRepaired = try await fetch(early.wallpaper, current: early, imageData: newData)
+        let earlyRepaired = try await fetch(bingPayload("20260923", url: "/th?id=OHR.Early_UHD.png&rf=LaDigue_UHD.jpg"),
+                                            current: early, imageData: newData)
         precondition(requests.count == 2 && earlyRepaired.originalName != early.originalName)
         precondition(FileManager.default.fileExists(atPath: earlyRepaired.imageURL(in: directory, dark: true).path))
-        let updated = try await fetch(remote("2026-09-22", name: "new.png", url: "https://example.com/new.png"),
+        let updated = try await fetch(bingPayload("20260922", url: "/th?id=OHR.New_UHD.png&rf=LaDigue_UHD.jpg"),
                                       now: date(22, 9), imageData: newData)
         precondition(requests.count == 2 && updated.originalName != cached.originalName)
         precondition(updated.wallpaper.date == "2026-09-22" && updated.refreshedAt == date(22, 9))
-        let first = try await fetch(remote("2026-09-21"), current: nil)
+        let first = try await fetch(bingPayload("20260921"), current: nil)
         precondition(requests.count == 2 && first.wallpaper.date == "2026-09-21")
-        let moved = try await fetch(remote("2026-09-21", url: "https://example.com/moved.png"))
+        let moved = try await fetch(bingPayload("20260921", url: "/th?id=OHR.Moved_UHD.png&rf=LaDigue_UHD.jpg"))
         precondition(requests.count == 2 && moved.originalName == cached.originalName)
         try FileManager.default.removeItem(at: cached.imageURL(in: directory, dark: true))
-        let repaired = try await fetch(remote("2026-09-21"))
+        let repaired = try await fetch(bingPayload("20260921"))
         precondition(requests.count == 2 && repaired.originalName != cached.originalName)
         precondition(FileManager.default.fileExists(atPath: repaired.imageURL(in: directory, dark: true).path))
         try testCacheCleanup()
-        print("PASS: scheduling, rendering, cache, invalid image, date validation, photo comparison, cache repair, cache cleanup")
+        print("PASS: scheduling, rendering, cache, invalid image, bing archive parsing, date validation, photo comparison, cache repair, cache cleanup")
     }
 
     static func testCacheCleanup() throws {

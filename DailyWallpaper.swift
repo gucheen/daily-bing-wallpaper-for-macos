@@ -30,18 +30,89 @@ struct CachedWallpaper: Codable {
 enum WallpaperError: Error {
     case invalidHTTPResponse
     case httpStatus(Int)
+    case invalidMetadata
     case invalidImage
     case wallpaperNotUpdated
+}
+
+private struct BingArchiveResponse: Decodable {
+    struct Image: Decodable {
+        let enddate: String?
+        let url: String?
+        let urlbase: String?
+        let copyright: String?
+        let title: String?
+    }
+
+    let images: [Image]
 }
 
 enum WallpaperStore {
     static let maximumCachedPhotos = 30
     static let maximumCacheBytes = 300 * 1024 * 1024
+    static let bingOrigin = URL(string: "https://www.bing.com")!
+    static let bingArchiveURL = URL(string: "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=1&uhd=1&uhdwidth=3840&uhdheight=2160&mkt=en-US")!
+    static let bingCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? TimeZone(secondsFromGMT: -8 * 3600)!
+        return calendar
+    }()
     static let directory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/DailyWallpaper", isDirectory: true)
 
+    static func parseBingArchive(_ data: Data) throws -> Wallpaper {
+        let response = try JSONDecoder().decode(BingArchiveResponse.self, from: data)
+        guard let image = response.images.first else {
+            throw WallpaperError.invalidMetadata
+        }
+        let rawPath: String
+        if let url = image.url?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
+            rawPath = String(url.split(separator: "&", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+        } else if let urlbase = image.urlbase?.trimmingCharacters(in: .whitespacesAndNewlines), !urlbase.isEmpty {
+            rawPath = "\(urlbase)_UHD.jpg"
+        } else {
+            throw WallpaperError.invalidMetadata
+        }
+        let imageURL: URL?
+        if rawPath.hasPrefix("/") {
+            imageURL = URL(string: rawPath, relativeTo: bingOrigin)?.absoluteURL
+        } else {
+            imageURL = URL(string: rawPath)
+        }
+        guard let url = imageURL, url.scheme?.lowercased() == "https", url.host != nil else {
+            throw WallpaperError.invalidMetadata
+        }
+        let rawDate = image.enddate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let date: String
+        let bingDateFormatter = DateFormatter()
+        bingDateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        bingDateFormatter.calendar = Calendar(identifier: .gregorian)
+        bingDateFormatter.timeZone = TimeZone(secondsFromGMT: 0)
+        bingDateFormatter.dateFormat = "yyyyMMdd"
+        bingDateFormatter.isLenient = false
+        if rawDate.count == 8, let parsed = bingDateFormatter.date(from: rawDate),
+           bingDateFormatter.string(from: parsed) == rawDate {
+            let isoFormatter = DateFormatter()
+            isoFormatter.locale = Locale(identifier: "en_US_POSIX")
+            isoFormatter.calendar = Calendar(identifier: .gregorian)
+            isoFormatter.timeZone = TimeZone(secondsFromGMT: 0)
+            isoFormatter.dateFormat = "yyyy-MM-dd"
+            date = isoFormatter.string(from: parsed)
+        } else {
+            date = rawDate
+        }
+        let queryFileName = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "id" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileName = (queryFileName?.isEmpty == false ? queryFileName! : url.lastPathComponent)
+        let copyright = image.copyright?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = image.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let desc = copyright.isEmpty ? title : copyright
+        return Wallpaper(fileName: fileName, url: url, date: date, region: "us", desc: desc)
+    }
+
     static func fetch(in directory: URL, current: CachedWallpaper? = nil, now: Date = Date(),
-                      calendar: Calendar = .current,
+                      calendar: Calendar = bingCalendar,
                       load: (URL) async throws -> Data = download) async throws -> CachedWallpaper {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -50,9 +121,7 @@ enum WallpaperStore {
         formatter.dateFormat = "yyyy-MM-dd"
         formatter.isLenient = false
         let today = formatter.string(from: now)
-        var components = URLComponents(string: "https://bing.wdbyte.com/today")!
-        components.queryItems = [URLQueryItem(name: "date", value: today)]
-        let wallpaper = try JSONDecoder().decode(Wallpaper.self, from: await load(components.url!))
+        let wallpaper = try parseBingArchive(await load(bingArchiveURL))
         guard let photoDate = formatter.date(from: wallpaper.date),
               formatter.string(from: photoDate) == wallpaper.date,
               wallpaper.date >= today else { throw WallpaperError.wallpaperNotUpdated }
@@ -114,7 +183,9 @@ enum WallpaperStore {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // 每次更新使用独立文件名，避免桌面继续显示系统缓存中的旧图片。
         let identifier = UUID().uuidString
-        let originalName = "\(identifier)-original.\(wallpaper.url.pathExtension.lowercased() == "png" ? "png" : "jpg")"
+        let isPNG = wallpaper.url.pathExtension.lowercased() == "png" ||
+            (wallpaper.fileName as NSString).pathExtension.lowercased() == "png"
+        let originalName = "\(identifier)-original.\(isPNG ? "png" : "jpg")"
         let darkName = "\(identifier)-dark.jpg"
         try data.write(to: directory.appendingPathComponent(originalName), options: .atomic)
         try darkData.write(to: directory.appendingPathComponent(darkName), options: .atomic)
