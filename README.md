@@ -33,10 +33,10 @@ open "build/Daily Wallpaper.app"
 
 ```bash
 make install
-open "$HOME/Applications/Daily Wallpaper.app"
+open "/Applications/Daily Wallpaper.app"
 ```
 
-应用安装到当前用户的 `~/Applications`，也可以手动将构建好的应用拖到“应用程序”文件夹。更新时先通过菜单栏退出，再替换应用。
+应用默认安装到 `/Applications`（可通过 `make install INSTALL_DIR="$HOME/Applications"` 指定其他目录），安装前会自动退出正在运行的旧版本。
 
 ## 登录时启动
 
@@ -72,4 +72,4 @@ make test
 
 ## 数据来源
 
-每日壁纸信息直接获取自必应官方每日壁纸接口（`www.bing.com/HPImageArchive.aspx`，`en-US` 国际版 4K UHD）。图片版权归原作者及相关权利方所有，本工具仅供个人桌面壁纸使用。
+每日壁纸信息直接获取自必应官方每日壁纸接口（`www.bing.com/HPImageArchive.aspx`，`en-WW` 全球版 4K UHD）。图片版权归原作者及相关权利方所有，本工具仅供个人桌面壁纸使用。

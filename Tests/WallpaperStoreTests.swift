@@ -27,9 +27,9 @@ struct WallpaperStoreTests {
         let source = CIImage(color: CIColor(red: 0.9, green: 0.8, blue: 0.7))
             .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 32))
         let data = context.pngRepresentation(of: source, format: .RGBA8, colorSpace: colorSpace)!
-        let wallpaper = Wallpaper(fileName: "OHR.Test_EN-US1234567890_UHD.png",
-                                  url: URL(string: "https://www.bing.com/th?id=OHR.Test_EN-US1234567890_UHD.png")!,
-                                  date: "2026-09-21", region: "us", desc: "Test")
+        let wallpaper = Wallpaper(fileName: "OHR.Test_ROW1234567890_UHD.png",
+                                  url: URL(string: "https://www.bing.com/th?id=OHR.Test_ROW1234567890_UHD.png")!,
+                                  date: "2026-09-21", region: "global", desc: "Test")
         let cached = try WallpaperStore.prepare(wallpaper, data: data, in: directory, now: date(21, 9))
         let savedOriginal = try Data(contentsOf: cached.imageURL(in: directory, dark: false))
         precondition(savedOriginal == data)
@@ -59,7 +59,7 @@ struct WallpaperStoreTests {
             """.utf8))
         precondition(parsedURL.url.absoluteString == "https://www.bing.com/th?id=OHR.Sample_UHD.jpg")
         precondition(parsedURL.fileName == "OHR.Sample_UHD.jpg")
-        precondition(parsedURL.date == "2026-09-21" && parsedURL.region == "us" && parsedURL.desc == "Sample Desc (© Author)")
+        precondition(parsedURL.date == "2026-09-21" && parsedURL.region == "global" && parsedURL.desc == "Sample Desc (© Author)")
 
         let parsedFallback = try WallpaperStore.parseBingArchive(Data("""
             {"images":[{"enddate":"20260922","urlbase":"/th?id=OHR.BaseOnly","title":"Fallback Title"}]}
@@ -78,7 +78,7 @@ struct WallpaperStoreTests {
             } catch WallpaperError.invalidMetadata { }
         }
 
-        func bingPayload(_ enddate: String, url: String = "/th?id=OHR.Test_EN-US1234567890_UHD.png&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160",
+        func bingPayload(_ enddate: String, url: String = "/th?id=OHR.Test_ROW1234567890_UHD.png&rf=LaDigue_UHD.jpg&pid=hp&w=3840&h=2160",
                          copyright: String = "Updated") -> Data {
             let payload: [String: Any] = [
                 "images": [[

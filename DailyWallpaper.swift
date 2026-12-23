@@ -51,7 +51,7 @@ enum WallpaperStore {
     static let maximumCachedPhotos = 30
     static let maximumCacheBytes = 300 * 1024 * 1024
     static let bingOrigin = URL(string: "https://www.bing.com")!
-    static let bingArchiveURL = URL(string: "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=1&uhd=1&uhdwidth=3840&uhdheight=2160&mkt=en-US")!
+    static let bingArchiveURL = URL(string: "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=1&uhd=1&uhdwidth=3840&uhdheight=2160&mkt=en-WW")!
     static let bingCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? TimeZone(secondsFromGMT: -8 * 3600)!
@@ -108,7 +108,7 @@ enum WallpaperStore {
         let copyright = image.copyright?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let title = image.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let desc = copyright.isEmpty ? title : copyright
-        return Wallpaper(fileName: fileName, url: url, date: date, region: "us", desc: desc)
+        return Wallpaper(fileName: fileName, url: url, date: date, region: "global", desc: desc)
     }
 
     static func fetch(in directory: URL, current: CachedWallpaper? = nil, now: Date = Date(),
@@ -447,7 +447,9 @@ final class WallpaperApplication: NSObject, NSApplicationDelegate {
         menu.addItem(descriptionItem)
         menu.addItem(.separator())
         let region = current.wallpaper.region.trimmingCharacters(in: .whitespacesAndNewlines)
-        let regionName = Locale.current.localizedString(forRegionCode: region.uppercased()) ?? region
+        let regionName = region.lowercased() == "global"
+            ? "全球"
+            : (Locale.current.localizedString(forRegionCode: region.uppercased()) ?? region)
         let confirmedAt = DateFormatter.localizedString(from: current.refreshedAt,
                                                        dateStyle: .medium, timeStyle: .short)
         for text in ["照片日期：\(current.wallpaper.date)",

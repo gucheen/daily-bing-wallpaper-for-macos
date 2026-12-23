@@ -1,11 +1,14 @@
 .PHONY: build install run test
 
+INSTALL_DIR ?= /Applications
+
 build:
 	python3 scripts/build.py
 
 install: build
-	mkdir -p "$(HOME)/Applications"
-	ditto "build/Daily Wallpaper.app" "$(HOME)/Applications/Daily Wallpaper.app"
+	@pkill -x DailyWallpaper 2>/dev/null || true
+	rm -rf "$(INSTALL_DIR)/Daily Wallpaper.app"
+	ditto "build/Daily Wallpaper.app" "$(INSTALL_DIR)/Daily Wallpaper.app"
 
 run: build
 	open "build/Daily Wallpaper.app"
